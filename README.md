@@ -1,2 +1,110 @@
 # qrumb
-Self-hosted dynamic QR codes, in Rust
+
+Tiny self-hosted dynamic QR codes, written in Rust.
+
+The QR code points to your server, which redirects to any address you choose.
+Change the destination without reprinting the code.
+
+## Features
+
+- Create, edit, disable and delete links
+- SVG QR codes, generated on demand
+- Scan counter, with no IP logging or tracking
+- Single admin account, with optional two-factor authentication (TOTP)
+
+## Installation
+
+You need Docker with Docker Compose.
+
+1. Get the code and create your configuration:
+   ```bash
+   git clone https://github.com/hugonix-lab/qrumb.git
+   cd qrumb
+   cp .env.example .env
+   ```
+2. Set `BASE_URL` in `.env`, pick a [deployment option](#deployment) in
+   `docker-compose.yml`, then start:
+   ```bash
+   docker compose up -d --build
+   ```
+3. Create your admin account (password of at least 12 characters):
+   ```bash
+   docker compose exec qrumb /qrumb admin create
+   ```
+   Run it again to reset the username and password.
+
+### Two-factor authentication
+
+```bash
+docker compose exec qrumb /qrumb admin mfa            # enable
+docker compose exec qrumb /qrumb admin mfa --disable  # lost your phone
+```
+
+## Configuration
+
+| Variable | Description | Default |
+|---|---|---|
+| `BASE_URL` | Public address encoded in the QR codes | required |
+| `DATABASE_PATH` | SQLite database file | `/data/qrumb.db` |
+| `TRUSTED_PROXY` | Address or subnet (`172.18.0.0/16`) allowed to set `X-Forwarded-For` | none |
+| `ALLOW_INSECURE_HTTP` | Allow login over plain HTTP | `false` |
+
+Choose your domain before printing: it is part of every QR code.
+
+## Deployment
+
+Each option is a commented block in `docker-compose.yml`.
+
+### Behind a reverse proxy (recommended)
+
+The proxy handles HTTPS and no port is published. qrumb joins the proxy's
+Docker network: uncomment the `networks` lines for Pangolin or Caddy.
+
+- **Pangolin:** create a resource with the target `http://qrumb:8080`.
+- **Caddy:** add `qr.example.com { reverse_proxy qrumb:8080 }` to your Caddyfile.
+
+Set `BASE_URL=https://qr.example.com`, and `TRUSTED_PROXY` to the subnet shown
+by `docker network inspect <network>`. Without it, all visitors share one login
+rate limit.
+
+### Published port
+
+For local testing or a trusted LAN only. Uncomment the `ports` line, then set
+`BASE_URL=http://<server-ip>:8080` and `ALLOW_INSECURE_HTTP=true`.
+
+> **Warning:** traffic is not encrypted, including your password.
+> Never expose this port to the Internet.
+
+Open the admin pages at exactly the `BASE_URL` address: forms sent from any
+other address are refused.
+
+## Backup and restore
+
+The backup holds your password hash and two-factor secret: keep it private.
+
+Back up:
+
+```bash
+docker compose stop
+docker compose cp -a qrumb:/data/. ./backup
+docker compose start
+```
+
+Restore (on a new server, run `docker compose up --no-start` first):
+
+```bash
+docker compose stop
+docker compose cp -a ./backup/. qrumb:/data
+docker compose start
+```
+
+Keep the `-a`: without it, qrumb can no longer open the restored database.
+
+## What qrumb doesn't do
+
+No multiple users, no detailed analytics, no logos in QR codes.
+This is intentional.
+
+## License
+
+[MIT](LICENSE)
