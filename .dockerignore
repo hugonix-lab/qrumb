@@ -5,3 +5,4 @@ target
 *.db-journal
 backup*
 docker-compose*.yml
+data

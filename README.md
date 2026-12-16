@@ -21,6 +21,8 @@ You need Docker with Docker Compose.
    git clone https://github.com/hugonix-lab/qrumb.git
    cd qrumb
    cp .env.example .env
+   mkdir data
+   sudo chown 65532:65532 data   # the container runs as this user
    ```
 2. Set `BASE_URL` in `.env`, pick a [deployment option](#deployment) in
    `docker-compose.yml`, then start:
@@ -88,6 +90,8 @@ Open the admin pages at exactly the `BASE_URL` address: forms sent from any
 other address are refused.
 
 ## Backup and restore
+
+The database is in `./data`.
 
 The backup holds your password hash and two-factor secret: keep it private.
 

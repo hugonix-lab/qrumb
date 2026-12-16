@@ -4,7 +4,8 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
-      - data:/data
+      # Must belong to the container user: see the README.
+      - ./data:/data
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -30,6 +31,3 @@ services:
 #     external: true
 #   caddy:
 #     external: true
-
-volumes:
-  data:
