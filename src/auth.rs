@@ -18,6 +18,19 @@ const MAX_ATTEMPTS: u32 = 5;
 const WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_TRACKED: usize = 1024;
 
+pub const MIN_PASSWORD: usize = 12;
+
+/// Rules for a new admin account.
+pub fn check_new_account(username: &str, password: &str) -> Result<(), &'static str> {
+    if username.is_empty() || username.chars().count() > 64 {
+        return Err("Username must be 1 to 64 characters");
+    }
+    if password.chars().count() < MIN_PASSWORD {
+        return Err("Password must be at least 12 characters");
+    }
+    Ok(())
+}
+
 /// Argon2id with the crate defaults (m=19 MiB, t=2, p=1), the OWASP minimum.
 pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
     Ok(Argon2::default()

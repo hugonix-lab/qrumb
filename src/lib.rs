@@ -87,6 +87,8 @@ pub struct App {
     config: Config,
     db: Mutex<Db>,
     limiter: Mutex<Limiter>,
+    /// TOTP secret being set up: (session token hash, secret).
+    pending_mfa: Mutex<Option<([u8; 32], [u8; 20])>>,
     // Argon2 uses 19 MiB: one hash at a time.
     hashing: Arc<Semaphore>,
 }
@@ -97,12 +99,17 @@ impl App {
             config,
             db: Mutex::new(db),
             limiter: Mutex::default(),
+            pending_mfa: Mutex::default(),
             hashing: Arc::new(Semaphore::new(1)),
         })
     }
 
     fn db(&self) -> MutexGuard<'_, Db> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn pending_mfa(&self) -> MutexGuard<'_, Option<([u8; 32], [u8; 20])>> {
+        self.pending_mfa.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn limiter(&self) -> MutexGuard<'_, Limiter> {
@@ -137,6 +144,22 @@ fn now() -> i64 {
 #[template(path = "login.html")]
 struct LoginPage {
     mfa: bool,
+    error: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "setup.html")]
+struct SetupPage {
+    error: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "settings.html")]
+struct SettingsPage {
+    csrf: String,
+    mfa: bool,
+    /// QR code (SVG) and key, while MFA is being set up.
+    enrolment: Option<(String, String)>,
     error: &'static str,
 }
 
@@ -229,7 +252,78 @@ fn login_page(app: &App, status: StatusCode, error: &'static str) -> Result<Resp
 }
 
 async fn login_form(State(app): Shared) -> Result<Response, Error> {
+    if app.db().admin().map_err(internal)?.is_none() {
+        return Ok(redirect("/setup"));
+    }
     login_page(&app, StatusCode::OK, "")
+}
+
+/// Runs Argon2 off the async thread, one at a time.
+async fn argon2<T: Send + 'static>(
+    app: &App,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let permit = app
+        .hashing
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(internal)?;
+    // The permit moves with the work, so a timeout cannot release it early.
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(internal)
+}
+
+/// Opens a session and redirects to `to`.
+fn sign_in(app: &App, to: &str) -> Result<Response, Error> {
+    let token = auth::hex(&auth::random::<32>().map_err(internal)?);
+    let hash = auth::digest(&[token.as_bytes()]);
+    app.db()
+        .add_session(&hash, now(), now() + SESSION_SECONDS)
+        .map_err(internal)?;
+    let cookie = app.config.cookie(&token, SESSION_SECONDS);
+    Ok(([(header::SET_COOKIE, cookie)], redirect(to)).into_response())
+}
+
+async fn setup_form(State(app): Shared) -> Result<Response, Error> {
+    if app.db().admin().map_err(internal)?.is_some() {
+        return Ok(redirect("/login"));
+    }
+    page(StatusCode::OK, SetupPage { error: "" })
+}
+
+#[derive(Deserialize)]
+struct NewAccount {
+    username: String,
+    password: String,
+    repeat: String,
+}
+
+/// Open only until the admin exists: the first visitor becomes the admin.
+async fn setup(State(app): Shared, Form(form): Form<NewAccount>) -> Result<Response, Error> {
+    if app.db().admin().map_err(internal)?.is_some() {
+        return Err(Error(StatusCode::FORBIDDEN));
+    }
+    let username = form.username.trim().to_owned();
+    let mut error = auth::check_new_account(&username, &form.password).err();
+    if error.is_none() && form.password != form.repeat {
+        error = Some("Passwords do not match");
+    }
+    if let Some(error) = error {
+        return page(StatusCode::BAD_REQUEST, SetupPage { error });
+    }
+    let password = form.password;
+    let hash = argon2(&app, move || auth::hash_password(&password))
+        .await?
+        .map_err(internal)?;
+    if !app.db().create_admin(&username, &hash).map_err(internal)? {
+        return Err(Error(StatusCode::FORBIDDEN));
+    }
+    sign_in(&app, "/")
 }
 
 #[derive(Deserialize)]
@@ -254,23 +348,11 @@ async fn login(
             "Too many attempts, try again later",
         );
     }
-    let permit = app
-        .hashing
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(internal)?;
     let Some(admin) = app.db().admin().map_err(internal)? else {
-        return login_page(&app, StatusCode::UNAUTHORIZED, "Wrong credentials");
+        return Ok(redirect("/setup"));
     };
     let (password, hash) = (form.password, admin.password_hash);
-    // The permit moves with the work, so a timeout cannot release it early.
-    let password_ok = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        auth::verify_password(&password, &hash)
-    })
-    .await
-    .map_err(internal)?;
+    let password_ok = argon2(&app, move || auth::verify_password(&password, &hash)).await?;
 
     let mut ok = password_ok && form.username == admin.username;
     if let (true, Some(secret)) = (ok, &admin.totp_secret) {
@@ -284,13 +366,7 @@ async fn login(
     }
 
     app.limiter().reset(ip);
-    let token = auth::hex(&auth::random::<32>().map_err(internal)?);
-    let hash = auth::digest(&[token.as_bytes()]);
-    app.db()
-        .add_session(&hash, now(), now() + SESSION_SECONDS)
-        .map_err(internal)?;
-    let cookie = app.config.cookie(&token, SESSION_SECONDS);
-    Ok(([(header::SET_COOKIE, cookie)], redirect("/")).into_response())
+    sign_in(&app, "/")
 }
 
 #[derive(Deserialize)]
@@ -469,6 +545,136 @@ async fn scan(
     Ok((StatusCode::FOUND, headers).into_response())
 }
 
+fn settings_page(
+    app: &App,
+    token: &str,
+    status: StatusCode,
+    enrolment: Option<(String, String)>,
+    error: &'static str,
+) -> Result<Response, Error> {
+    let admin = app.db().admin().map_err(internal)?;
+    let mfa = admin.is_some_and(|a| a.totp_secret.is_some());
+    let csrf = auth::csrf_token(token);
+    page(
+        status,
+        SettingsPage {
+            csrf,
+            mfa,
+            enrolment,
+            error,
+        },
+    )
+}
+
+async fn settings(State(app): Shared, headers: HeaderMap) -> Result<Response, Error> {
+    let token = require!(session(&app, &headers));
+    settings_page(&app, &token, StatusCode::OK, None, "")
+}
+
+#[derive(Deserialize)]
+struct MfaForm {
+    csrf: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// Asks for the password again, so that a stolen session cannot change MFA.
+async fn confirm_password(app: &App, ip: IpAddr, password: String) -> Result<bool, Error> {
+    if !app.limiter().attempt(ip, Instant::now()) {
+        return Ok(false);
+    }
+    let Some(admin) = app.db().admin().map_err(internal)? else {
+        return Ok(false);
+    };
+    let hash = admin.password_hash;
+    let ok = argon2(app, move || auth::verify_password(&password, &hash)).await?;
+    if ok {
+        app.limiter().reset(ip);
+    }
+    Ok(ok)
+}
+
+async fn mfa_start(
+    State(app): Shared,
+    Extension(peer): Extension<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<MfaForm>,
+) -> Result<Response, Error> {
+    let token = require!(session_csrf(&app, &headers, &form.csrf));
+    let ip = client_ip(&app.config, peer.ip(), &headers);
+    if !confirm_password(&app, ip, form.password).await? {
+        let error = "Wrong password, or too many attempts";
+        return settings_page(&app, &token, StatusCode::UNAUTHORIZED, None, error);
+    }
+    let secret = auth::random::<20>().map_err(internal)?;
+    *app.pending_mfa() = Some((auth::digest(&[token.as_bytes()]), secret));
+    settings_page(&app, &token, StatusCode::OK, Some(enrolment(&secret)?), "")
+}
+
+fn enrolment(secret: &[u8]) -> Result<(String, String), Error> {
+    let key = auth::base32(secret);
+    let uri = format!("otpauth://totp/qrumb?secret={key}&issuer=qrumb");
+    let svg = qrcode::QrCode::new(uri)
+        .map_err(internal)?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .build();
+    // Drop the XML declaration: the image is inlined in the page.
+    let start = svg.find("<svg").unwrap_or(0);
+    Ok((svg[start..].to_owned(), key))
+}
+
+async fn mfa_enable(
+    State(app): Shared,
+    headers: HeaderMap,
+    Form(form): Form<MfaForm>,
+) -> Result<Response, Error> {
+    let token = require!(session_csrf(&app, &headers, &form.csrf));
+    let owner = auth::digest(&[token.as_bytes()]);
+    let pending = *app.pending_mfa();
+    let Some((_, secret)) = pending.filter(|(session, _)| *session == owner) else {
+        return Ok(redirect("/settings"));
+    };
+    let Some(step) = auth::totp_match(&secret, form.code.trim(), now() as u64) else {
+        let error = "Wrong code, try the next one";
+        let shown = Some(enrolment(&secret)?);
+        return settings_page(&app, &token, StatusCode::BAD_REQUEST, shown, error);
+    };
+    // Closes every session, then this browser gets a new one.
+    app.db().set_totp(Some(&secret), step).map_err(internal)?;
+    *app.pending_mfa() = None;
+    sign_in(&app, "/settings")
+}
+
+async fn mfa_disable(
+    State(app): Shared,
+    Extension(peer): Extension<SocketAddr>,
+    headers: HeaderMap,
+    Form(form): Form<MfaForm>,
+) -> Result<Response, Error> {
+    let token = require!(session_csrf(&app, &headers, &form.csrf));
+    let ip = client_ip(&app.config, peer.ip(), &headers);
+    let mut ok = confirm_password(&app, ip, form.password).await?;
+    if ok {
+        let admin = app.db().admin().map_err(internal)?;
+        ok = match admin.and_then(|a| a.totp_secret) {
+            Some(secret) => match auth::totp_match(&secret, form.code.trim(), now() as u64) {
+                Some(step) => app.db().use_totp_step(step).map_err(internal)?,
+                None => false,
+            },
+            None => false,
+        };
+    }
+    if !ok {
+        let error = "Wrong password or code (each code works only once)";
+        return settings_page(&app, &token, StatusCode::UNAUTHORIZED, None, error);
+    }
+    app.db().set_totp(None, 0).map_err(internal)?;
+    sign_in(&app, "/settings")
+}
+
 /// Browsers send Origin on every POST: refuse other sites, login included.
 async fn same_origin(State(app): Shared, request: Request, next: Next) -> Response {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -522,6 +728,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/", get(list))
         .route("/login", get(login_form).post(login))
         .route("/logout", post(logout))
+        .route("/setup", get(setup_form).post(setup))
+        .route("/settings", get(settings))
+        .route("/settings/mfa/start", post(mfa_start))
+        .route("/settings/mfa/enable", post(mfa_enable))
+        .route("/settings/mfa/disable", post(mfa_disable))
         .route("/links", post(create))
         .route("/links/{id}", get(edit).post(update))
         .route("/links/{id}/delete", post(delete))

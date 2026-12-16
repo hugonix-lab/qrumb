@@ -305,3 +305,117 @@ async fn errors_reveal_nothing() {
     assert_eq!(text(response).await, "Unprocessable Entity");
     assert_eq!(text(get(&app, "/links/abc", "").await).await, "Bad Request");
 }
+
+fn empty_app() -> Router {
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    let config = Config::new(ORIGIN, None, false).unwrap();
+    let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+    qrumb::router(App::new(config, db)).layer(Extension(peer))
+}
+
+#[tokio::test]
+async fn first_visit_creates_the_only_admin() {
+    let app = empty_app();
+    let login_page = get(&app, "/login", "").await;
+    assert_eq!(login_page.headers()[header::LOCATION], "/setup");
+
+    let account = |password, repeat| {
+        let fields = [
+            ("username", "admin"),
+            ("password", password),
+            ("repeat", repeat),
+        ];
+        form("/setup", "", &fields)
+    };
+    for (password, repeat) in [("short", "short"), (PASSWORD, "something else!")] {
+        let response = send(&app, account(password, repeat)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let mut foreign = account(PASSWORD, PASSWORD);
+    foreign
+        .headers_mut()
+        .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    assert_eq!(send(&app, foreign).await.status(), StatusCode::FORBIDDEN);
+
+    let response = send(&app, account(PASSWORD, PASSWORD)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(response.headers().contains_key(header::SET_COOKIE));
+
+    // Once the admin exists the page is closed for good.
+    let again = send(&app, account("another password!", "another password!")).await;
+    assert_eq!(again.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        get(&app, "/setup", "").await.headers()[header::LOCATION],
+        "/login"
+    );
+    login(&app).await;
+}
+
+#[tokio::test]
+async fn mfa_from_the_settings_page() {
+    let app = app();
+    assert_eq!(
+        get(&app, "/settings", "").await.headers()[header::LOCATION],
+        "/login"
+    );
+    let (cookie, csrf) = login(&app).await;
+
+    let start = |password| {
+        let fields = [("csrf", csrf.as_str()), ("password", password)];
+        form("/settings/mfa/start", &cookie, &fields)
+    };
+    let wrong = send(&app, start("wrong password!")).await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let page = text(send(&app, start(PASSWORD)).await).await;
+    assert!(page.contains("<svg"));
+    let key = page
+        .split("<code>")
+        .nth(1)
+        .unwrap()
+        .split("</code>")
+        .next()
+        .unwrap();
+    let secret = from_base32(key);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let code = auth::totp(&secret, now / 30).unwrap();
+
+    let fields = [("csrf", csrf.as_str()), ("code", code.as_str())];
+    let enabled = send(&app, form("/settings/mfa/enable", &cookie, &fields)).await;
+    assert_eq!(enabled.status(), StatusCode::SEE_OTHER);
+    let fresh = enabled.headers()[header::SET_COOKIE].to_str().unwrap();
+    let fresh = fresh.split(';').next().unwrap().to_owned();
+    // The old session is closed, the new one works.
+    assert_eq!(
+        get(&app, "/", &cookie).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(get(&app, "/", &fresh).await.status(), StatusCode::OK);
+    let without_code = try_login(&app, PASSWORD, "").await;
+    assert_eq!(without_code.status(), StatusCode::UNAUTHORIZED);
+
+    let csrf = auth::csrf_token(fresh.split_once('=').unwrap().1);
+    let next = auth::totp(&secret, now / 30 + 1).unwrap();
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("password", PASSWORD),
+        ("code", next.as_str()),
+    ];
+    let disabled = send(&app, form("/settings/mfa/disable", &fresh, &fields)).await;
+    assert_eq!(disabled.status(), StatusCode::SEE_OTHER);
+    login(&app).await;
+}
+
+fn from_base32(key: &str) -> Vec<u8> {
+    let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+    for c in key.bytes() {
+        let value = if c >= b'A' { c - b'A' } else { c - b'2' + 26 };
+        acc = (acc << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}

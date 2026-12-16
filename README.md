@@ -10,7 +10,8 @@ Change the destination without reprinting the code.
 - Create, edit, disable and delete links
 - SVG QR codes, generated on demand
 - Scan counter, with no IP logging or tracking
-- Single admin account, with optional two-factor authentication (TOTP)
+- Single admin account, created on first visit
+- Optional two-factor authentication (TOTP), set up in the settings page
 
 ## Installation
 
@@ -29,11 +30,13 @@ You need Docker with Docker Compose.
    ```bash
    docker compose up -d
    ```
-3. Create your admin account (password of at least 12 characters):
-   ```bash
-   docker compose exec qrumb /qrumb admin create
-   ```
-   Run it again to reset the username and password.
+3. Open your `BASE_URL` address and create the admin account (password of at
+   least 12 characters).
+
+> **Do this right away:** until the account exists, anyone who can reach the
+> address can create it.
+
+Two-factor authentication is in the settings page (gear icon).
 
 ### Update
 
@@ -44,10 +47,10 @@ docker compose up -d
 
 The image is built for `linux/amd64`.
 
-### Two-factor authentication
+### Locked out
 
 ```bash
-docker compose exec qrumb /qrumb admin mfa            # enable
+docker compose exec qrumb /qrumb admin create         # new username and password
 docker compose exec qrumb /qrumb admin mfa --disable  # lost your phone
 ```
 

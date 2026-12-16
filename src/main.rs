@@ -23,7 +23,6 @@ use tokio::{
 
 const PORT: u16 = 8080;
 const MAX_CONNECTIONS: usize = 128;
-const MIN_PASSWORD: usize = 12;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -131,13 +130,8 @@ fn create_admin() -> Result {
         println!("An admin exists: its credentials will be replaced and sessions closed.");
     }
     let username = prompt("Username")?;
-    if username.is_empty() || username.chars().count() > 64 {
-        return Err("username must be 1 to 64 characters".into());
-    }
     let password = rpassword::prompt_password("Password: ")?;
-    if password.chars().count() < MIN_PASSWORD {
-        return Err(format!("password must be at least {MIN_PASSWORD} characters").into());
-    }
+    auth::check_new_account(&username, &password)?;
     if rpassword::prompt_password("Repeat password: ")? != password {
         return Err("passwords do not match".into());
     }

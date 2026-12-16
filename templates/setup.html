@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card narrow">
+  <h1>Welcome</h1>
+  <p class="muted">Create the admin account. This page closes afterwards.</p>
+  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/setup">
+    <label>Username <input name="username" maxlength="64" autocomplete="username" required autofocus></label>
+    <label>Password (12 characters or more) <input name="password" type="password" minlength="12" autocomplete="new-password" required></label>
+    <label>Repeat password <input name="repeat" type="password" minlength="12" autocomplete="new-password" required></label>
+    <button class="wide">Create account</button>
+  </form>
+</section>
+{% endblock %}

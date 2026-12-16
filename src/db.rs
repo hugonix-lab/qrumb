@@ -84,6 +84,15 @@ impl Db {
             .optional()
     }
 
+    /// Creates the admin only if there is none, in one statement.
+    pub fn create_admin(&self, username: &str, password_hash: &str) -> Result<bool> {
+        let n = self.0.execute(
+            "INSERT OR IGNORE INTO admin (id, username, password_hash) VALUES (1, ?1, ?2)",
+            [username, password_hash],
+        )?;
+        Ok(n == 1)
+    }
+
     /// Creates or replaces the single admin. MFA is kept, sessions are closed.
     pub fn set_admin(&self, username: &str, password_hash: &str) -> Result<()> {
         self.0.execute(
