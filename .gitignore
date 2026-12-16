@@ -1,0 +1,6 @@
+target/
+.env
+*.db
+*.db-journal
+backup*/
+docker-compose.override.yml
