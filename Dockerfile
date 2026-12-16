@@ -1,4 +1,5 @@
-FROM rust:1-alpine AS build
+# Official Docker image, from a mirror that does not depend on Docker Hub.
+FROM public.ecr.aws/docker/library/rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
