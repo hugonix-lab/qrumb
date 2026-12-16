@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS links (
     scans INTEGER NOT NULL DEFAULT 0
 );";
 
+/// Columns added after the first release, for existing databases too.
+/// `url` holds the content of every kind.
+const ADDED: [(&str, &str); 3] = [
+    ("kind", "TEXT NOT NULL DEFAULT 'url'"),
+    ("ecc", "TEXT NOT NULL DEFAULT 'M'"),
+    ("expires", "TEXT"),
+];
+
+const SELECT: &str = "SELECT id, code, name, url, enabled, scans, kind, ecc, expires,
+    IFNULL(expires < date('now'), 0) FROM links";
+
 pub struct Admin {
     pub username: String,
     pub password_hash: String,
@@ -37,6 +48,19 @@ pub struct Link {
     pub url: String,
     pub enabled: bool,
     pub scans: i64,
+    pub kind: String,
+    pub ecc: String,
+    /// Last day the link works, as YYYY-MM-DD (UTC).
+    pub expires: Option<String>,
+    pub expired: bool,
+}
+
+/// The editable part of a link.
+pub struct Entry<'a> {
+    pub name: &'a str,
+    pub content: &'a str,
+    pub ecc: &'a str,
+    pub expires: Option<&'a str>,
 }
 
 fn link(r: &Row) -> Result<Link> {
@@ -47,6 +71,10 @@ fn link(r: &Row) -> Result<Link> {
         url: r.get(3)?,
         enabled: r.get(4)?,
         scans: r.get(5)?,
+        kind: r.get(6)?,
+        ecc: r.get(7)?,
+        expires: r.get(8)?,
+        expired: r.get(9)?,
     })
 }
 
@@ -65,6 +93,18 @@ impl Db {
         // No temporary files: the container filesystem is read-only.
         conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
         conn.execute_batch(SCHEMA)?;
+        for (column, definition) in ADDED {
+            let present: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('links') WHERE name = ?1)",
+                [column],
+                |r| r.get(0),
+            )?;
+            if !present {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE links ADD COLUMN {column} {definition}"
+                ))?;
+            }
+        }
         Ok(Self(conn))
     }
 
@@ -147,34 +187,36 @@ impl Db {
     }
 
     pub fn links(&self) -> Result<Vec<Link>> {
-        let mut stmt = self
-            .0
-            .prepare("SELECT id, code, name, url, enabled, scans FROM links ORDER BY id DESC")?;
+        let mut stmt = self.0.prepare(&format!("{SELECT} ORDER BY id DESC"))?;
         stmt.query_map([], link)?.collect()
     }
 
     pub fn link(&self, id: i64) -> Result<Option<Link>> {
         self.0
-            .query_row(
-                "SELECT id, code, name, url, enabled, scans FROM links WHERE id = ?1",
-                [id],
-                link,
-            )
+            .query_row(&format!("{SELECT} WHERE id = ?1"), [id], link)
             .optional()
     }
 
-    pub fn add_link(&self, code: &str, name: &str, url: &str) -> Result<()> {
+    /// True for a real calendar date written YYYY-MM-DD.
+    pub fn valid_date(&self, date: &str) -> Result<bool> {
+        self.0
+            .query_row("SELECT IFNULL(date(?1) = ?1, 0)", [date], |r| r.get(0))
+    }
+
+    pub fn add_link(&self, code: &str, kind: &str, e: &Entry) -> Result<()> {
         self.0.execute(
-            "INSERT INTO links (code, name, url) VALUES (?1, ?2, ?3)",
-            [code, name, url],
+            "INSERT INTO links (code, kind, name, url, ecc, expires)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![code, kind, e.name, e.content, e.ecc, e.expires],
         )?;
         Ok(())
     }
 
-    pub fn update_link(&self, id: i64, name: &str, url: &str, enabled: bool) -> Result<bool> {
+    pub fn update_link(&self, id: i64, e: &Entry, enabled: bool) -> Result<bool> {
         let n = self.0.execute(
-            "UPDATE links SET name = ?2, url = ?3, enabled = ?4 WHERE id = ?1",
-            params![id, name, url, enabled],
+            "UPDATE links SET name = ?2, url = ?3, ecc = ?4, expires = ?5, enabled = ?6
+             WHERE id = ?1",
+            params![id, e.name, e.content, e.ecc, e.expires, enabled],
         )?;
         Ok(n == 1)
     }
@@ -183,13 +225,18 @@ impl Db {
         Ok(self.0.execute("DELETE FROM links WHERE id = ?1", [id])? == 1)
     }
 
-    /// Target of an enabled link, counting one scan if `count` is set.
-    pub fn resolve(&self, code: &str, count: bool) -> Result<Option<String>> {
+    /// Kind and content of a live dynamic link, counting one scan if `count` is
+    /// set. Wi-Fi is never served: it holds a password.
+    pub fn resolve(&self, code: &str, count: bool) -> Result<Option<(String, String)>> {
+        const LIVE: &str = "code = ?1 AND enabled = 1 AND kind <> 'wifi'
+            AND (expires IS NULL OR expires >= date('now'))";
         let sql = if count {
-            "UPDATE links SET scans = scans + 1 WHERE code = ?1 AND enabled = 1 RETURNING url"
+            format!("UPDATE links SET scans = scans + 1 WHERE {LIVE} RETURNING kind, url")
         } else {
-            "SELECT url FROM links WHERE code = ?1 AND enabled = 1"
+            format!("SELECT kind, url FROM links WHERE {LIVE}")
         };
-        self.0.query_row(sql, [code], |r| r.get(0)).optional()
+        self.0
+            .query_row(&sql, [code], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
     }
 }

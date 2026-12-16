@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block nav %}{% include "nav.html" %}{% endblock %}
+{% block content %}
+<p><a href="/">← QR codes</a></p>
+<section class="card narrow">
+  <h1>{% if kind == "url" %}New link{% elif kind == "wifi" %}New Wi-Fi code{% elif kind == "contact" %}New contact{% else %}New text{% endif %}</h1>
+  {% if kind == "wifi" %}<p class="muted">Static code: the network and password are in the image. Changing them means printing again.</p>{% endif %}
+  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/new/{{ kind }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% include "fields.html" %}
+    <button class="wide">Create</button>
+  </form>
+</section>
+{% endblock %}

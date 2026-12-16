@@ -2,28 +2,30 @@
 {% block nav %}{% include "nav.html" %}{% endblock %}
 {% block content %}
 <section class="card">
-  <h2>New link</h2>
-  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
-  <form class="row" method="post" action="/links">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Name <input name="name" maxlength="100" required></label>
-    <label class="grow">Target URL <input name="url" type="url" maxlength="2048" placeholder="https://" required></label>
-    <button>Create</button>
-  </form>
+  <h2>New QR code</h2>
+  <p class="choices">
+    <a class="button" href="/new/url">Link</a>
+    <a class="button" href="/new/wifi">Wi-Fi</a>
+    <a class="button" href="/new/contact">Contact</a>
+    <a class="button" href="/new/text">Text</a>
+  </p>
 </section>
 <section class="card">
-  <h2>Links</h2>
-  {% if links.is_empty() %}<p class="muted">No link yet.</p>{% else %}
+  <h2>QR codes</h2>
+  {% if links.is_empty() %}<p class="muted">Nothing yet.</p>{% else %}
   <div class="scroll">
   <table>
-    <tr><th>Name</th><th>Short address</th><th>Target</th><th>Scans</th><th>State</th></tr>
+    <tr><th>Name</th><th>Type</th><th>Short address</th><th>Scans</th><th>State</th></tr>
     {% for link in links %}
     <tr>
-      <td><a href="/links/{{ link.id }}">{{ link.name }}</a></td>
-      <td><code>{{ base }}r/{{ link.code }}</code></td>
-      <td>{{ link.url }}</td>
-      <td>{{ link.scans }}</td>
-      <td><span class="badge{% if link.enabled %} on{% endif %}">{% if link.enabled %}on{% else %}off{% endif %}</span></td>
+      <td><a href="/links/{{ link.id }}">{{ link.name }}</a>{% if link.kind == "url" %}<br><span class="muted">{{ link.url }}</span>{% endif %}</td>
+      <td>{{ link.kind }}</td>
+      {% if link.kind == "wifi" %}
+      <td class="muted">static</td><td class="muted">–</td>
+      {% else %}
+      <td><code>{{ base }}r/{{ link.code }}</code></td><td>{{ link.scans }}</td>
+      {% endif %}
+      <td><span class="badge{% if link.enabled && !link.expired %} on{% endif %}">{% if !link.enabled %}off{% elif link.expired %}expired{% else %}on{% endif %}</span></td>
     </tr>
     {% endfor %}
   </table>

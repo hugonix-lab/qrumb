@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod content;
 pub mod db;
 pub mod target;
 
@@ -9,13 +10,15 @@ use askama::Template;
 use auth::{Limiter, Net};
 use axum::{
     Extension, Form, Router,
+    body::Bytes,
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use db::{Db, Link};
+use content::{Fields, KINDS};
+use db::{Db, Entry, Link};
 use serde::Deserialize;
 use std::{
     net::{IpAddr, SocketAddr},
@@ -27,7 +30,7 @@ use url::Url;
 
 const SESSION_SECONDS: i64 = 12 * 60 * 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_BODY: usize = 16 * 1024;
+const MAX_BODY: usize = 32 * 1024;
 const MAX_NAME: usize = 100;
 
 pub struct Config {
@@ -169,6 +172,17 @@ struct LinksPage {
     links: Vec<Link>,
     base: String,
     csrf: String,
+}
+
+#[derive(Template)]
+#[template(path = "new.html")]
+struct NewPage {
+    kind: &'static str,
+    name: String,
+    f: Fields,
+    ecc: String,
+    expires: String,
+    csrf: String,
     error: &'static str,
 }
 
@@ -176,9 +190,21 @@ struct LinksPage {
 #[template(path = "edit.html")]
 struct EditPage {
     link: Link,
+    kind: String,
+    name: String,
+    f: Fields,
+    ecc: String,
+    expires: String,
     public: String,
     csrf: String,
     error: &'static str,
+}
+
+/// What a scan of a text code shows.
+#[derive(Template)]
+#[template(path = "text.html")]
+struct TextPage {
+    text: String,
 }
 
 fn page(status: StatusCode, template: impl Template) -> Result<Response, Error> {
@@ -387,24 +413,82 @@ async fn logout(
     Ok(([(header::SET_COOKIE, cookie)], redirect("/login")).into_response())
 }
 
-fn links_page(
-    app: &App,
+#[derive(Deserialize)]
+struct LinkForm {
+    csrf: String,
+    name: String,
+    #[serde(default)]
+    enabled: String,
+    #[serde(default)]
+    ecc: String,
+    #[serde(default)]
+    expires: String,
+}
+
+/// The common fields and those of the kind.
+type Submitted = (LinkForm, Fields);
+
+/// Checks a submitted link and returns the content and expiry to store.
+fn check(app: &App, kind: &str, form: &Submitted) -> Result<(String, Option<String>), Failure> {
+    let (common, fields) = form;
+    let name = common.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err(Failure::Invalid("Name must be 1 to 100 characters"));
+    }
+    if !["", "L", "M", "Q", "H"].contains(&common.ecc.as_str()) {
+        return Err(Failure::Invalid("Unknown error correction level"));
+    }
+    let content = fields
+        .encode(kind, &app.config.base)
+        .map_err(Failure::Invalid)?;
+    // A printed Wi-Fi code cannot expire.
+    let expires = Some(common.expires.trim()).filter(|e| !e.is_empty() && kind != "wifi");
+    if let Some(date) = expires {
+        let valid = date.len() == 10 && app.db().valid_date(date).map_err(Failure::internal)?;
+        if !valid {
+            return Err(Failure::Invalid("Invalid expiry date"));
+        }
+    }
+    Ok((content, expires.map(str::to_owned)))
+}
+
+enum Failure {
+    Invalid(&'static str),
+    Internal(Error),
+}
+
+impl Failure {
+    fn internal(e: impl std::fmt::Display) -> Self {
+        Self::Internal(internal(e))
+    }
+}
+
+fn kind_of(name: &str) -> Result<&'static str, Error> {
+    KINDS
+        .into_iter()
+        .find(|k| *k == name)
+        .ok_or(Error(StatusCode::NOT_FOUND))
+}
+
+fn new_page(
     token: &str,
     status: StatusCode,
+    kind: &'static str,
+    form: Submitted,
     error: &'static str,
 ) -> Result<Response, Error> {
-    let links = app.db().links().map_err(internal)?;
-    let base = app.config.base.as_str().to_owned();
+    let (common, f) = form;
     let csrf = auth::csrf_token(token);
-    page(
-        status,
-        LinksPage {
-            links,
-            base,
-            csrf,
-            error,
-        },
-    )
+    let page_data = NewPage {
+        kind,
+        name: common.name,
+        f,
+        ecc: common.ecc,
+        expires: common.expires,
+        csrf,
+        error,
+    };
+    page(status, page_data)
 }
 
 fn edit_page(
@@ -416,51 +500,89 @@ fn edit_page(
 ) -> Result<Response, Error> {
     let link = app.db().link(id).map_err(internal)?;
     let link = link.ok_or(Error(StatusCode::NOT_FOUND))?;
-    let public = format!("{}r/{}", app.config.base, link.code);
-    let csrf = auth::csrf_token(token);
-    page(
-        status,
-        EditPage {
-            link,
-            public,
-            csrf,
-            error,
-        },
-    )
-}
-
-fn check(app: &App, name: &str, url: &str) -> Result<(), &'static str> {
-    if name.is_empty() || name.chars().count() > MAX_NAME {
-        return Err("Name must be 1 to 100 characters");
-    }
-    target::validate(url, &app.config.base).map(drop)
-}
-
-#[derive(Deserialize)]
-struct LinkForm {
-    csrf: String,
-    name: String,
-    url: String,
-    enabled: Option<String>,
+    let page_data = EditPage {
+        kind: link.kind.clone(),
+        name: link.name.clone(),
+        f: Fields::decode(&link.kind, &link.url),
+        ecc: link.ecc.clone(),
+        expires: link.expires.clone().unwrap_or_default(),
+        public: format!("{}r/{}", app.config.base, link.code),
+        csrf: auth::csrf_token(token),
+        link,
+        error,
+    };
+    page(status, page_data)
 }
 
 async fn list(State(app): Shared, headers: HeaderMap) -> Result<Response, Error> {
     let token = require!(session(&app, &headers));
-    links_page(&app, &token, StatusCode::OK, "")
+    let page_data = LinksPage {
+        links: app.db().links().map_err(internal)?,
+        base: app.config.base.as_str().to_owned(),
+        csrf: auth::csrf_token(&token),
+    };
+    page(StatusCode::OK, page_data)
+}
+
+async fn new_form(
+    State(app): Shared,
+    Path(kind): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, Error> {
+    let token = require!(session(&app, &headers));
+    let empty = LinkForm {
+        csrf: String::new(),
+        name: String::new(),
+        enabled: String::new(),
+        ecc: "M".to_owned(),
+        expires: String::new(),
+    };
+    let form = (empty, Fields::default());
+    new_page(&token, StatusCode::OK, kind_of(&kind)?, form, "")
+}
+
+/// Reads the common fields and the kind's own from the same body.
+fn parse(body: &[u8]) -> Result<Submitted, Error> {
+    let read = |e| {
+        let _: serde::de::value::Error = e;
+        Error(StatusCode::UNPROCESSABLE_ENTITY)
+    };
+    let pairs = || url::form_urlencoded::parse(body);
+    let common =
+        LinkForm::deserialize(serde::de::value::MapDeserializer::new(pairs())).map_err(read)?;
+    let fields =
+        Fields::deserialize(serde::de::value::MapDeserializer::new(pairs())).map_err(read)?;
+    Ok((common, fields))
 }
 
 async fn create(
     State(app): Shared,
+    Path(kind): Path<String>,
     headers: HeaderMap,
-    Form(form): Form<LinkForm>,
+    body: Bytes,
 ) -> Result<Response, Error> {
-    let token = require!(session_csrf(&app, &headers, &form.csrf));
-    let (name, url) = (form.name.trim(), form.url.trim());
-    if let Err(message) = check(&app, name, url) {
-        return links_page(&app, &token, StatusCode::BAD_REQUEST, message);
-    }
+    let form = parse(&body)?;
+    let token = require!(session_csrf(&app, &headers, &form.0.csrf));
+    let kind = kind_of(&kind)?;
+    let (content, expires) = match check(&app, kind, &form) {
+        Ok(checked) => checked,
+        Err(Failure::Invalid(message)) => {
+            return new_page(&token, StatusCode::BAD_REQUEST, kind, form, message);
+        }
+        Err(Failure::Internal(error)) => return Err(error),
+    };
     let code = auth::short_code().map_err(internal)?;
-    app.db().add_link(&code, name, url).map_err(internal)?;
+    let entry = Entry {
+        name: form.0.name.trim(),
+        content: &content,
+        ecc: if form.0.ecc.is_empty() {
+            "M"
+        } else {
+            &form.0.ecc
+        },
+        expires: expires.as_deref(),
+    };
+    app.db().add_link(&code, kind, &entry).map_err(internal)?;
     Ok(redirect("/"))
 }
 
@@ -477,17 +599,34 @@ async fn update(
     State(app): Shared,
     Path(id): Path<i64>,
     headers: HeaderMap,
-    Form(form): Form<LinkForm>,
+    body: Bytes,
 ) -> Result<Response, Error> {
-    let token = require!(session_csrf(&app, &headers, &form.csrf));
-    let (name, url) = (form.name.trim(), form.url.trim());
-    if let Err(message) = check(&app, name, url) {
-        return edit_page(&app, &token, id, StatusCode::BAD_REQUEST, message);
-    }
-    let enabled = form.enabled.is_some();
+    let form = parse(&body)?;
+    let token = require!(session_csrf(&app, &headers, &form.0.csrf));
+    let link = app.db().link(id).map_err(internal)?;
+    let link = link.ok_or(Error(StatusCode::NOT_FOUND))?;
+    // The kind is fixed: a printed code cannot change its nature.
+    let (content, expires) = match check(&app, &link.kind, &form) {
+        Ok(checked) => checked,
+        Err(Failure::Invalid(message)) => {
+            return edit_page(&app, &token, id, StatusCode::BAD_REQUEST, message);
+        }
+        Err(Failure::Internal(error)) => return Err(error),
+    };
+    let entry = Entry {
+        name: form.0.name.trim(),
+        content: &content,
+        ecc: if form.0.ecc.is_empty() {
+            &link.ecc
+        } else {
+            &form.0.ecc
+        },
+        expires: expires.as_deref(),
+    };
+    let enabled = !form.0.enabled.is_empty();
     if !app
         .db()
-        .update_link(id, name, url, enabled)
+        .update_link(id, &entry, enabled)
         .map_err(internal)?
     {
         return Err(Error(StatusCode::NOT_FOUND));
@@ -516,8 +655,12 @@ async fn qr(
     require!(session(&app, &headers));
     let link = app.db().link(id).map_err(internal)?;
     let link = link.ok_or(Error(StatusCode::NOT_FOUND))?;
-    let public = format!("{}r/{}", app.config.base, link.code);
-    let svg = qrcode::QrCode::new(public)
+    let payload = if link.kind == "wifi" {
+        Fields::decode(&link.kind, &link.url).wifi_payload()
+    } else {
+        format!("{}r/{}", app.config.base, link.code)
+    };
+    let svg = content::qr_code(&payload, &link.ecc)
         .map_err(internal)?
         .render::<qrcode::render::svg::Color>()
         .min_dimensions(256, 256)
@@ -530,19 +673,36 @@ async fn scan(
     Path(code): Path<String>,
     method: Method,
 ) -> Result<Response, Error> {
-    let url = app
+    let found = app
         .db()
         .resolve(&code, method == Method::GET)
         .map_err(internal)?;
-    let url = url.ok_or(Error(StatusCode::NOT_FOUND))?;
-    // Validated again: BASE_URL may have changed since the link was saved.
-    let location =
-        target::validate(&url, &app.config.base).map_err(|_| Error(StatusCode::NOT_FOUND))?;
-    let headers = [
-        (header::LOCATION, location),
-        (header::REFERRER_POLICY, "no-referrer".to_owned()),
-    ];
-    Ok((StatusCode::FOUND, headers).into_response())
+    let (kind, stored) = found.ok_or(Error(StatusCode::NOT_FOUND))?;
+    let mut response = match kind.as_str() {
+        "text" => page(StatusCode::OK, TextPage { text: stored })?,
+        "contact" => (
+            [
+                (header::CONTENT_TYPE, "text/vcard; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"contact.vcf\"",
+                ),
+            ],
+            Fields::decode(&kind, &stored).vcard(),
+        )
+            .into_response(),
+        _ => {
+            // Validated again: BASE_URL may have changed since it was saved.
+            let location = target::validate(&stored, &app.config.base)
+                .map_err(|_| Error(StatusCode::NOT_FOUND))?;
+            (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+        }
+    };
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    Ok(response)
 }
 
 fn settings_page(
@@ -733,7 +893,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/settings/mfa/start", post(mfa_start))
         .route("/settings/mfa/enable", post(mfa_enable))
         .route("/settings/mfa/disable", post(mfa_disable))
-        .route("/links", post(create))
+        .route("/new/{kind}", get(new_form).post(create))
         .route("/links/{id}", get(edit).post(update))
         .route("/links/{id}/delete", post(delete))
         .route("/links/{id}/qr.svg", get(qr))

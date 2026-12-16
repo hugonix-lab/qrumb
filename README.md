@@ -7,7 +7,10 @@ Change the destination without reprinting the code.
 
 ## Features
 
-- Create, edit, disable and delete links
+- Create, edit, disable and delete QR codes
+- Links, contacts and texts are dynamic: change them without reprinting
+- Wi-Fi codes (static: the network and password are in the image)
+- Optional expiry date and adjustable error correction
 - SVG QR codes, generated on demand
 - Scan counter, with no IP logging or tracking
 - Single admin account, created on first visit
@@ -53,6 +56,18 @@ The image is built for `linux/amd64`.
 docker compose exec qrumb /qrumb admin create         # new username and password
 docker compose exec qrumb /qrumb admin mfa --disable  # lost your phone
 ```
+
+## QR code types
+
+| Type | What a scan does | Editable after printing |
+|---|---|---|
+| Link | redirects to the address | yes |
+| Contact | downloads a vCard | yes |
+| Text | shows a page with the text | yes |
+| Wi-Fi | joins the network | no |
+
+Contacts and texts are public to anyone who has the code. A Wi-Fi password is
+stored unencrypted in the database and can be read from the image.
 
 ## Configuration
 

@@ -87,7 +87,7 @@ async fn login(app: &Router) -> (String, String) {
 /// Creates a link and returns its public path.
 async fn create(app: &Router, cookie: &str, csrf: &str, url: &str) -> String {
     let fields = [("csrf", csrf), ("name", "Menu"), ("url", url)];
-    let response = send(app, form("/links", cookie, &fields)).await;
+    let response = send(app, form("/new/url", cookie, &fields)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER, "{url}");
     let html = text(get(app, "/", cookie).await).await;
     let start = html.find("/r/").unwrap();
@@ -178,13 +178,13 @@ async fn csrf_and_origin() {
 
     let without = send(
         &app,
-        form("/links", &cookie, &[("csrf", "bad"), link[0], link[1]]),
+        form("/new/url", &cookie, &[("csrf", "bad"), link[0], link[1]]),
     )
     .await;
     assert_eq!(without.status(), StatusCode::FORBIDDEN);
 
     for origin in [Some("https://evil.example"), Some("null"), None] {
-        let mut request = form("/links", &cookie, &[("csrf", &csrf), link[0], link[1]]);
+        let mut request = form("/new/url", &cookie, &[("csrf", &csrf), link[0], link[1]]);
         request.headers_mut().remove(header::ORIGIN);
         if let Some(origin) = origin {
             request
@@ -220,7 +220,7 @@ async fn target_validation() {
         long.as_str(),
     ] {
         let fields = [("csrf", csrf.as_str()), ("name", "x"), ("url", url)];
-        let response = send(&app, form("/links", &cookie, &fields)).await;
+        let response = send(&app, form("/new/url", &cookie, &fields)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{url:?}");
     }
     // Another port on the same machine is a different service.
@@ -278,7 +278,7 @@ async fn headers_escaping_and_size_limit() {
         ("name", "<script>x</script>"),
         ("url", "https://example.org"),
     ];
-    send(&app, form("/links", &cookie, &fields)).await;
+    send(&app, form("/new/url", &cookie, &fields)).await;
     let response = get(&app, "/", &cookie).await;
     let csp = response.headers()["content-security-policy"]
         .to_str()
@@ -418,4 +418,153 @@ fn from_base32(key: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+async fn add(app: &Router, cookie: &str, kind: &str, fields: &[(&str, &str)]) -> StatusCode {
+    let csrf = auth::csrf_token(cookie.split_once('=').unwrap().1);
+    let mut all = vec![("csrf", csrf.as_str()), ("name", "x")];
+    all.extend_from_slice(fields);
+    send(app, form(&format!("/new/{kind}"), cookie, &all))
+        .await
+        .status()
+}
+
+async fn last_public_path(app: &Router, cookie: &str) -> String {
+    let html = text(get(app, "/", cookie).await).await;
+    let start = html.find("/r/").unwrap();
+    html[start..start + 11].to_owned()
+}
+
+#[tokio::test]
+async fn text_and_contact_are_dynamic_and_escaped() {
+    let app = app();
+    let (cookie, _) = login(&app).await;
+
+    let status = add(&app, &cookie, "text", &[("text", "<b>hi</b>\r\nbye")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let path = last_public_path(&app, &cookie).await;
+    let response = get(&app, &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+    let page = text(response).await;
+    assert!(!page.contains("<b>") && page.contains("bye"));
+
+    let status = add(
+        &app,
+        &cookie,
+        "contact",
+        &[("full_name", "Ada"), ("phone", "+33 1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let path = last_public_path(&app, &cookie).await;
+    let response = get(&app, &path, "").await;
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/vcard; charset=utf-8"
+    );
+    assert!(text(response).await.contains("TEL:+33 1\r\n"));
+
+    let injected = [("full_name", "Ada\r\nURL:https://evil.example")];
+    assert_eq!(
+        add(&app, &cookie, "contact", &injected).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(add(&app, &cookie, "nope", &[]).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn wifi_is_static_and_never_public() {
+    let app = app();
+    let (cookie, _) = login(&app).await;
+    let short = [("ssid", "home"), ("security", "WPA"), ("password", "short")];
+    assert_eq!(
+        add(&app, &cookie, "wifi", &short).await,
+        StatusCode::BAD_REQUEST
+    );
+
+    let good = [
+        ("ssid", "home"),
+        ("security", "WPA"),
+        ("password", "s3cret-pass"),
+        ("ecc", "H"),
+    ];
+    assert_eq!(
+        add(&app, &cookie, "wifi", &good).await,
+        StatusCode::SEE_OTHER
+    );
+    let list = text(get(&app, "/", &cookie).await).await;
+    assert!(!list.contains("s3cret-pass") && !list.contains("/r/"));
+    let edit = text(get(&app, "/links/1", &cookie).await).await;
+    assert!(edit.contains("s3cret-pass"));
+    let code = edit
+        .split("qrumb-")
+        .nth(1)
+        .unwrap()
+        .split(".svg")
+        .next()
+        .unwrap();
+    assert_eq!(
+        get(&app, &format!("/r/{code}"), "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let qr = get(&app, "/links/1/qr.svg", &cookie).await;
+    assert_eq!(qr.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn expiry_date_and_error_correction() {
+    let app = app();
+    let (cookie, _) = login(&app).await;
+    let link = |date, ecc| {
+        [
+            ("url", "https://example.org"),
+            ("expires", date),
+            ("ecc", ecc),
+        ]
+    };
+    for (date, ecc) in [("tomorrow", "M"), ("2030-02-30", "M"), ("2030-01-01", "Z")] {
+        let status = add(&app, &cookie, "url", &link(date, ecc)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{date} {ecc}");
+    }
+
+    add(&app, &cookie, "url", &link("2000-01-01", "M")).await;
+    let past = last_public_path(&app, &cookie).await;
+    assert_eq!(get(&app, &past, "").await.status(), StatusCode::NOT_FOUND);
+    assert!(
+        text(get(&app, "/", &cookie).await)
+            .await
+            .contains(">expired<")
+    );
+
+    add(&app, &cookie, "url", &link("2999-12-31", "L")).await;
+    let future = last_public_path(&app, &cookie).await;
+    assert_eq!(get(&app, &future, "").await.status(), StatusCode::FOUND);
+
+    let low = text(get(&app, "/links/2/qr.svg", &cookie).await).await;
+    add(&app, &cookie, "url", &link("", "H")).await;
+    let high = text(get(&app, "/links/3/qr.svg", &cookie).await).await;
+    assert!(high.len() > low.len());
+}
+
+/// A database made by the first release gains the new columns.
+#[tokio::test]
+async fn old_database_is_upgraded() {
+    let path = std::env::temp_dir().join(format!("qrumb-old-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE links (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE,
+           name TEXT NOT NULL, url TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+           scans INTEGER NOT NULL DEFAULT 0);
+         INSERT INTO links (code, name, url) VALUES ('abcdefgh', 'Old', 'https://example.org/');",
+    )
+    .unwrap();
+    drop(old);
+    for _ in 0..2 {
+        let db = Db::open(&path).unwrap();
+        let found = db.resolve("abcdefgh", false).unwrap().unwrap();
+        assert_eq!(found, ("url".to_owned(), "https://example.org/".to_owned()));
+    }
+    std::fs::remove_file(&path).unwrap();
 }

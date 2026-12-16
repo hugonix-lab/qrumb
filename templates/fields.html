@@ -1,0 +1,33 @@
+<label>Name <input name="name" maxlength="100" value="{{ name }}" required></label>
+{% if kind == "url" %}
+<label>Target URL <input name="url" type="url" maxlength="2048" placeholder="https://" value="{{ f.url }}" required></label>
+{% elif kind == "text" %}
+<label>Text <textarea name="text" rows="6" maxlength="2000" required>{{ f.text }}</textarea></label>
+{% elif kind == "wifi" %}
+<label>Network name (SSID) <input name="ssid" maxlength="32" value="{{ f.ssid }}" required></label>
+<label>Security
+  <select name="security">
+    <option value="WPA"{% if f.security != "nopass" %} selected{% endif %}>WPA / WPA2 / WPA3</option>
+    <option value="nopass"{% if f.security == "nopass" %} selected{% endif %}>Open network</option>
+  </select>
+</label>
+<label>Wi-Fi password <input name="password" maxlength="63" value="{{ f.password }}" autocomplete="off"></label>
+<label class="check"><input name="hidden" type="checkbox"{% if !f.hidden.is_empty() %} checked{% endif %}> Hidden network</label>
+{% else %}
+<label>Full name <input name="full_name" maxlength="200" value="{{ f.full_name }}" required></label>
+<label>Phone <input name="phone" type="tel" maxlength="200" value="{{ f.phone }}"></label>
+<label>E-mail <input name="email" type="email" maxlength="200" value="{{ f.email }}"></label>
+<label>Organisation <input name="organisation" maxlength="200" value="{{ f.organisation }}"></label>
+<label>Website <input name="website" maxlength="200" value="{{ f.website }}"></label>
+{% endif %}
+<label>Error correction
+  <select name="ecc">
+    <option value="L"{% if ecc == "L" %} selected{% endif %}>Low (7 %), smallest code</option>
+    <option value="M"{% if ecc == "M" %} selected{% endif %}>Medium (15 %)</option>
+    <option value="Q"{% if ecc == "Q" %} selected{% endif %}>Quartile (25 %)</option>
+    <option value="H"{% if ecc == "H" %} selected{% endif %}>High (30 %), most robust</option>
+  </select>
+</label>
+{% if kind != "wifi" %}
+<label>Expires after (optional, UTC) <input name="expires" type="date" value="{{ expires }}"></label>
+{% endif %}

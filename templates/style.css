@@ -24,7 +24,7 @@ h2 { font-size: 1.05rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: .9rem; padding: 1.5rem; margin-bottom: 1.25rem; box-shadow: 0 1px 3px #0000000f; }
 .narrow { max-width: 24rem; margin-inline: auto; }
 label { display: block; margin-bottom: .85rem; font-size: .9rem; font-weight: 500; }
-input:not([type=checkbox]) { display: block; width: 100%; margin-top: .3rem; padding: .55rem .7rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: .5rem; }
+input:not([type=checkbox]), select, textarea { display: block; width: 100%; margin-top: .3rem; padding: .55rem .7rem; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: .5rem; }
 input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .check { display: flex; align-items: center; gap: .5rem; }
 button { padding: .55rem 1.1rem; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 1px solid transparent; border-radius: .5rem; cursor: pointer; }
@@ -49,3 +49,8 @@ code { font-size: .85em; overflow-wrap: anywhere; }
 .qr { display: flex; justify-content: center; margin: 1rem 0; }
 .qr img, .qr svg { padding: .5rem; background: #fff; border-radius: .6rem; box-sizing: content-box; max-width: 100%; }
 .error { padding: .6rem .8rem; color: var(--danger); border: 1px solid currentColor; border-radius: .5rem; }
+textarea { resize: vertical; }
+.choices { display: flex; flex-wrap: wrap; gap: .75rem; margin: 0; }
+.button { padding: .55rem 1.1rem; font-weight: 600; color: #fff; background: var(--accent); border-radius: .5rem; }
+.button:hover { text-decoration: none; filter: brightness(1.1); }
+.message { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
