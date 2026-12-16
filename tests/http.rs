@@ -13,7 +13,8 @@ const PASSWORD: &str = "correct horse battery";
 
 fn app_with(secret: Option<&[u8]>, proxy: Option<&str>) -> Router {
     let db = Db::open(Path::new(":memory:")).unwrap();
-    db.set_admin("admin", &auth::hash_password(PASSWORD).unwrap()).unwrap();
+    db.set_admin("admin", &auth::hash_password(PASSWORD).unwrap())
+        .unwrap();
     if secret.is_some() {
         db.set_totp(secret, 0).unwrap();
     }
@@ -53,7 +54,11 @@ async fn text(response: Response) -> String {
 }
 
 async fn try_login(app: &Router, password: &str, code: &str) -> Response {
-    let fields = [("username", "admin"), ("password", password), ("code", code)];
+    let fields = [
+        ("username", "admin"),
+        ("password", password),
+        ("code", code),
+    ];
     send(app, form("/login", "", &fields)).await
 }
 
@@ -61,8 +66,17 @@ async fn try_login(app: &Router, password: &str, code: &str) -> Response {
 async fn login(app: &Router) -> (String, String) {
     let response = try_login(app, PASSWORD, "").await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let set = response.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
-    for flag in ["__Host-session=", "HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+    let set = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for flag in [
+        "__Host-session=",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+        "Path=/",
+    ] {
         assert!(set.contains(flag), "{flag} missing");
     }
     let cookie = set.split(';').next().unwrap().to_owned();
@@ -99,7 +113,10 @@ async fn login_logout() {
     let (cookie, csrf) = login(&app).await;
     assert_eq!(get(&app, "/", &cookie).await.status(), StatusCode::OK);
     send(&app, form("/logout", &cookie, &[("csrf", &csrf)])).await;
-    assert_eq!(get(&app, "/", &cookie).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        get(&app, "/", &cookie).await.status(),
+        StatusCode::SEE_OTHER
+    );
 }
 
 #[tokio::test]
@@ -143,8 +160,14 @@ async fn mfa_code_is_required_and_single_use() {
         let response = try_login(&app, PASSWORD, bad).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
-    assert_eq!(try_login(&app, PASSWORD, &code).await.status(), StatusCode::SEE_OTHER);
-    assert_eq!(try_login(&app, PASSWORD, &code).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        try_login(&app, PASSWORD, &code).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        try_login(&app, PASSWORD, &code).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
@@ -153,14 +176,20 @@ async fn csrf_and_origin() {
     let (cookie, csrf) = login(&app).await;
     let link = [("name", "x"), ("url", "https://example.org")];
 
-    let without = send(&app, form("/links", &cookie, &[("csrf", "bad"), link[0], link[1]])).await;
+    let without = send(
+        &app,
+        form("/links", &cookie, &[("csrf", "bad"), link[0], link[1]]),
+    )
+    .await;
     assert_eq!(without.status(), StatusCode::FORBIDDEN);
 
     for origin in [Some("https://evil.example"), Some("null"), None] {
         let mut request = form("/links", &cookie, &[("csrf", &csrf), link[0], link[1]]);
         request.headers_mut().remove(header::ORIGIN);
         if let Some(origin) = origin {
-            request.headers_mut().insert(header::ORIGIN, origin.parse().unwrap());
+            request
+                .headers_mut()
+                .insert(header::ORIGIN, origin.parse().unwrap());
         }
         assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
     }
@@ -211,35 +240,68 @@ async fn redirect_count_disable_delete() {
         "https://xn--bcher-kva.example/%C3%A9t%C3%A9?q=1"
     );
     assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
-    assert!(text(get(&app, "/links/1", &cookie).await).await.contains("(1 scans)"));
+    assert!(
+        text(get(&app, "/links/1", &cookie).await)
+            .await
+            .contains("(1 scans)")
+    );
 
     let svg = get(&app, "/links/1/qr.svg", &cookie).await;
     assert_eq!(svg.headers()[header::CONTENT_TYPE], "image/svg+xml");
 
     // No "enabled" field: the link is switched off.
-    let fields = [("csrf", csrf.as_str()), ("name", "x"), ("url", "https://example.org")];
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("name", "x"),
+        ("url", "https://example.org"),
+    ];
     send(&app, form("/links/1", &cookie, &fields)).await;
     assert_eq!(get(&app, &path, "").await.status(), StatusCode::NOT_FOUND);
 
     send(&app, form("/links/1/delete", &cookie, &[("csrf", &csrf)])).await;
-    assert_eq!(get(&app, "/links/1", &cookie).await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(get(&app, "/r/unknown0", "").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        get(&app, "/links/1", &cookie).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&app, "/r/unknown0", "").await.status(),
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
 async fn headers_escaping_and_size_limit() {
     let app = app();
     let (cookie, csrf) = login(&app).await;
-    let fields = [("csrf", csrf.as_str()), ("name", "<script>x</script>"), ("url", "https://example.org")];
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("name", "<script>x</script>"),
+        ("url", "https://example.org"),
+    ];
     send(&app, form("/links", &cookie, &fields)).await;
     let response = get(&app, "/", &cookie).await;
-    let csp = response.headers()["content-security-policy"].to_str().unwrap();
+    let csp = response.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
     assert!(csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"));
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
     assert!(response.headers().contains_key("strict-transport-security"));
     assert!(!text(response).await.contains("<script>"));
 
     let big = "a".repeat(32 * 1024);
-    let response = send(&app, form("/login", "", &[("username", &big), ("password", "x")])).await;
+    let response = send(
+        &app,
+        form("/login", "", &[("username", &big), ("password", "x")]),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn errors_reveal_nothing() {
+    let app = app();
+    let response = send(&app, form("/login", "", &[("username", "admin")])).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(text(response).await, "Unprocessable Entity");
+    assert_eq!(text(get(&app, "/links/abc", "").await).await, "Bad Request");
 }

@@ -37,12 +37,20 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(base_url: &str, trusted_proxy: Option<&str>, insecure_http: bool) -> Result<Self, String> {
+    pub fn new(
+        base_url: &str,
+        trusted_proxy: Option<&str>,
+        insecure_http: bool,
+    ) -> Result<Self, String> {
         let base = Url::parse(base_url).map_err(|e| format!("BASE_URL: {e}"))?;
         match base.scheme() {
             "https" => {}
             "http" if insecure_http => {}
-            "http" => return Err("BASE_URL is http://: use https, or set ALLOW_INSECURE_HTTP=true".into()),
+            "http" => {
+                return Err(
+                    "BASE_URL is http://: use https, or set ALLOW_INSECURE_HTTP=true".into(),
+                );
+            }
             _ => return Err("BASE_URL must start with https://".into()),
         }
         if base.host_str().is_none() || base.path() != "/" || base.query().is_some() {
@@ -51,11 +59,19 @@ impl Config {
         let trusted_proxy = trusted_proxy
             .map(|p| p.parse().map_err(|e| format!("TRUSTED_PROXY: {e}")))
             .transpose()?;
-        Ok(Self { base, trusted_proxy, insecure_http })
+        Ok(Self {
+            base,
+            trusted_proxy,
+            insecure_http,
+        })
     }
 
     fn cookie_name(&self) -> &'static str {
-        if self.insecure_http { "session" } else { "__Host-session" }
+        if self.insecure_http {
+            "session"
+        } else {
+            "__Host-session"
+        }
     }
 
     fn cookie(&self, value: &str, max_age: i64) -> String {
@@ -232,9 +248,18 @@ async fn login(
 ) -> Result<Response, Error> {
     let ip = client_ip(&app.config, peer.ip(), &headers);
     if !app.limiter().attempt(ip, Instant::now()) {
-        return login_page(&app, StatusCode::TOO_MANY_REQUESTS, "Too many attempts, try again later");
+        return login_page(
+            &app,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts, try again later",
+        );
     }
-    let permit = app.hashing.clone().acquire_owned().await.map_err(internal)?;
+    let permit = app
+        .hashing
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(internal)?;
     let Some(admin) = app.db().admin().map_err(internal)? else {
         return login_page(&app, StatusCode::UNAUTHORIZED, "Wrong credentials");
     };
@@ -295,7 +320,15 @@ fn links_page(
     let links = app.db().links().map_err(internal)?;
     let base = app.config.base.as_str().to_owned();
     let csrf = auth::csrf_token(token);
-    page(status, LinksPage { links, base, csrf, error })
+    page(
+        status,
+        LinksPage {
+            links,
+            base,
+            csrf,
+            error,
+        },
+    )
 }
 
 fn edit_page(
@@ -309,7 +342,15 @@ fn edit_page(
     let link = link.ok_or(Error(StatusCode::NOT_FOUND))?;
     let public = format!("{}r/{}", app.config.base, link.code);
     let csrf = auth::csrf_token(token);
-    page(status, EditPage { link, public, csrf, error })
+    page(
+        status,
+        EditPage {
+            link,
+            public,
+            csrf,
+            error,
+        },
+    )
 }
 
 fn check(app: &App, name: &str, url: &str) -> Result<(), &'static str> {
@@ -368,7 +409,11 @@ async fn update(
         return edit_page(&app, &token, id, StatusCode::BAD_REQUEST, message);
     }
     let enabled = form.enabled.is_some();
-    if !app.db().update_link(id, name, url, enabled).map_err(internal)? {
+    if !app
+        .db()
+        .update_link(id, name, url, enabled)
+        .map_err(internal)?
+    {
         return Err(Error(StatusCode::NOT_FOUND));
     }
     Ok(redirect("/"))
@@ -409,10 +454,14 @@ async fn scan(
     Path(code): Path<String>,
     method: Method,
 ) -> Result<Response, Error> {
-    let url = app.db().resolve(&code, method == Method::GET).map_err(internal)?;
+    let url = app
+        .db()
+        .resolve(&code, method == Method::GET)
+        .map_err(internal)?;
     let url = url.ok_or(Error(StatusCode::NOT_FOUND))?;
     // Validated again: BASE_URL may have changed since the link was saved.
-    let location = target::validate(&url, &app.config.base).map_err(|_| Error(StatusCode::NOT_FOUND))?;
+    let location =
+        target::validate(&url, &app.config.base).map_err(|_| Error(StatusCode::NOT_FOUND))?;
     let headers = [
         (header::LOCATION, location),
         (header::REFERRER_POLICY, "no-referrer".to_owned()),
@@ -437,6 +486,15 @@ async fn harden(request: Request, next: Next) -> Response {
         Ok(response) => response,
         Err(_) => Error(StatusCode::REQUEST_TIMEOUT).into_response(),
     };
+    // axum's plain-text rejections describe the expected input: replace them.
+    let status = response.status();
+    let plain = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|t| t.as_bytes().starts_with(b"text/plain"));
+    if plain && status.is_client_error() {
+        response = Error(status).into_response();
+    }
     const HEADERS: [(&str, &str); 5] = [
         (
             "content-security-policy",

@@ -142,7 +142,9 @@ impl std::str::FromStr for Net {
 impl Net {
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.addr, ip.to_canonical()) {
-            (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()) >> (32 - self.prefix) == 0,
+            (IpAddr::V4(a), IpAddr::V4(b)) => {
+                (a.to_bits() ^ b.to_bits()) >> (32 - self.prefix) == 0
+            }
             (IpAddr::V6(a), IpAddr::V6(b)) => {
                 (a.to_bits() ^ b.to_bits()) >> (128 - self.prefix) == 0
             }
@@ -166,7 +168,8 @@ impl Limiter {
 
     /// Counts an attempt. False once the client has used them all.
     pub fn attempt(&mut self, ip: IpAddr, now: Instant) -> bool {
-        self.0.retain(|_, (_, start)| now.duration_since(*start) < WINDOW);
+        self.0
+            .retain(|_, (_, start)| now.duration_since(*start) < WINDOW);
         let key = Self::key(ip);
         if self.0.len() >= MAX_TRACKED && !self.0.contains_key(&key) {
             let oldest = self.0.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| *k);

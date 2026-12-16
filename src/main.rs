@@ -7,7 +7,8 @@ use hyper_util::{
 };
 use qrumb::{App, Config, auth, db::Db};
 use std::{
-    env, error::Error,
+    env,
+    error::Error,
     io::{self, Read, Write},
     net::{Ipv4Addr, TcpStream},
     path::PathBuf,
@@ -35,7 +36,9 @@ fn main() {
         ["admin", "mfa"] => enable_mfa(),
         ["admin", "mfa", "--disable"] => disable_mfa(),
         ["healthcheck"] => healthcheck(),
-        _ => Err("usage: qrumb [serve | admin create | admin mfa [--disable] | healthcheck]".into()),
+        _ => {
+            Err("usage: qrumb [serve | admin create | admin mfa [--disable] | healthcheck]".into())
+        }
     };
     if let Err(e) = result {
         eprintln!("qrumb: {e}");
@@ -151,8 +154,17 @@ fn enable_mfa() -> Result {
     let encoded = auth::base32(&secret);
     let uri = format!("otpauth://totp/qrumb?secret={encoded}&issuer=qrumb");
     let code = qrcode::QrCode::new(&uri).map_err(|e| e.to_string())?;
-    let image = code.render::<qrcode::render::unicode::Dense1x2>().build();
-    println!("Scan with your authenticator app ({}):\n{image}", admin.username);
+    // Colours swapped so that the code reads correctly on a dark terminal.
+    use qrcode::render::unicode::Dense1x2;
+    let image = code
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build();
+    println!(
+        "Scan with your authenticator app ({}):\n{image}",
+        admin.username
+    );
     println!("Or type this key: {encoded}");
     let typed = prompt("6-digit code")?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
