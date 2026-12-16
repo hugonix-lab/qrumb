@@ -1,7 +1,6 @@
 services:
   qrumb:
-    build: .
-    image: qrumb
+    image: ghcr.io/hugonix-lab/qrumb:latest
     restart: unless-stopped
     env_file: .env
     volumes:

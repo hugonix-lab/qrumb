@@ -25,13 +25,22 @@ You need Docker with Docker Compose.
 2. Set `BASE_URL` in `.env`, pick a [deployment option](#deployment) in
    `docker-compose.yml`, then start:
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 3. Create your admin account (password of at least 12 characters):
    ```bash
    docker compose exec qrumb /qrumb admin create
    ```
    Run it again to reset the username and password.
+
+### Update
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+The image is built for `linux/amd64`.
 
 ### Two-factor authentication
 
