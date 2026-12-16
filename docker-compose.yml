@@ -1,0 +1,36 @@
+services:
+  qrumb:
+    build: .
+    image: qrumb
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+
+    # Pick ONE of the three options below and uncomment it.
+
+    # 1. Pangolin (no published port)
+    #    Resource target: http://qrumb:8080
+    # networks: [pangolin]
+
+    # 2. Caddy in Docker (no published port)
+    #    Caddyfile: qr.example.com { reverse_proxy qrumb:8080 }
+    # networks: [caddy]
+
+    # 3. Published port, for testing or a trusted LAN only: NOT encrypted.
+    #    Also set ALLOW_INSECURE_HTTP=true in .env.
+    # ports: ["8080:8080"]
+
+# Uncomment the network used by option 1 or 2 (the one your proxy is on).
+# networks:
+#   pangolin:
+#     external: true
+#   caddy:
+#     external: true
+
+volumes:
+  data:

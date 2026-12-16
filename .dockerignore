@@ -1,0 +1,7 @@
+target
+.git
+.env
+*.db
+*.db-journal
+backup*
+docker-compose*.yml
