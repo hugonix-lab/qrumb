@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<form method="post" action="/logout">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button>Sign out</button>
+</form>
+<h2>New link</h2>
+{% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+<form method="post" action="/links">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Name <input name="name" maxlength="100" required></label>
+  <label>Target URL <input name="url" type="url" maxlength="2048" required></label>
+  <button>Create</button>
+</form>
+<h2>Links</h2>
+<table>
+  <tr><th>Name</th><th>Short address</th><th>Target</th><th>Scans</th><th>State</th></tr>
+  {% for link in links %}
+  <tr>
+    <td><a href="/links/{{ link.id }}">{{ link.name }}</a></td>
+    <td>{{ base }}r/{{ link.code }}</td>
+    <td>{{ link.url }}</td>
+    <td>{{ link.scans }}</td>
+    <td>{% if link.enabled %}on{% else %}off{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

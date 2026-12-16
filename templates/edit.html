@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>{{ link.name }}</h2>
+<p>{{ public }} ({{ link.scans }} scans)</p>
+<img src="/links/{{ link.id }}/qr.svg" alt="QR code" width="256" height="256">
+<p><a href="/links/{{ link.id }}/qr.svg" download="qrumb-{{ link.code }}.svg">Download SVG</a></p>
+{% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+<form method="post" action="/links/{{ link.id }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Name <input name="name" maxlength="100" value="{{ link.name }}" required></label>
+  <label>Target URL <input name="url" type="url" maxlength="2048" value="{{ link.url }}" required></label>
+  <label><input name="enabled" type="checkbox"{% if link.enabled %} checked{% endif %}> Enabled</label>
+  <button>Save</button>
+</form>
+<h2>Delete</h2>
+<form method="post" action="/links/{{ link.id }}/delete">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label><input type="checkbox" required> The printed QR code will stop working</label>
+  <button>Delete</button>
+</form>
+{% endblock %}
